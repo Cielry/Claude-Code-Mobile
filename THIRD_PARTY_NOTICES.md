@@ -78,7 +78,6 @@
 |---|---|---|
 | `terminal-emulator/src/main/java/com/termux/terminal/TerminalBitmap.java` | `VERSION_CODES.VANILLA_ICE_CREAM` 改为数值 `35` | 本项目 compileSdk 为 34，常量在 SDK 35 才提供 |
 | `assets/claude/statusline.sh` | shebang 改为 `/system/bin/sh`；增加 PATH 与 transcript 兜底 | 适配应用内环境 |
-| `assets/claude/hooks/archive-conversation.js` | 「最近更新」时间改为 `Asia/Shanghai` 24 小时制 | 用户要求 |
 
 除上述改动外，`terminal-emulator/` 与 `terminal-view/` 的源码保持上游原样。
 `libtermux.so` 直接由原 `termux.c` 编译，未修改。

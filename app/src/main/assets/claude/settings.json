@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$HOME/.claude/hooks/archive-conversation.js\"",
+            "command": "mkdir -p \"$HOME/.claude/stop-markers\" && cat > \"$HOME/.claude/stop-markers/$$.tmp\" && mv \"$HOME/.claude/stop-markers/$$.tmp\" \"$HOME/.claude/stop-markers/$$.json\"",
             "timeout": 10
           }
         ]

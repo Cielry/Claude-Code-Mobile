@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.lyuan.cc.archive.StopHookMigrator
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -185,9 +186,7 @@ class RuntimeManager(private val context: Context) {
     @Synchronized
     fun ensureClaudeConfig() {
         val dir = File(homeDir, ".claude")
-        val hooksDir = File(dir, "hooks")
         dir.mkdirs()
-        hooksDir.mkdirs()
         val marker = File(dir, ".ccm-config-version")
         val overwrite = !marker.isFile || marker.readText().trim() != CLAUDE_CONFIG_VERSION
         fun copy(asset: String, dst: File) {
@@ -202,10 +201,10 @@ class RuntimeManager(private val context: Context) {
         // CLAUDE.md 默认为空，由用户在「配置 → 编辑 CLAUDE.md」里自行填写。
         if (overwrite) runCatching { File(dir, "CLAUDE.md").writeText("") }
         copy("claude/statusline.sh", File(dir, "statusline.sh"))
-        copy("claude/hooks/archive-conversation.js", File(hooksDir, "archive-conversation.js"))
         File(dir, "statusline.sh").setExecutable(true, false)
         if (overwrite) runCatching { marker.writeText(CLAUDE_CONFIG_VERSION) }
         ensureSettingsTheme(dir)
+        ensureArchiveHook(dir)
         ensureClaudeOnboarding()
     }
 
@@ -219,6 +218,23 @@ class RuntimeManager(private val context: Context) {
                 json.put("theme", "dark")
                 file.writeText(json.toString(2))
             }
+        }
+    }
+
+    /**
+     * 把已有的 Stop 归档 hook 迁移到「写标记文件」的方式。
+     *
+     * 旧版本用 `node` 执行 `hooks/archive-conversation.js`；Node.js 属于环境页的
+     * 下载包，重装应用后不会自动恢复，归档会静默失效。这里不改配置版本号
+     * （避免清空用户的 CLAUDE.md），只替换 Stop hook 命令。
+     */
+    private fun ensureArchiveHook(configDir: File) {
+        runCatching {
+            val file = File(configDir, "settings.json")
+            if (!file.isFile) return@runCatching
+            StopHookMigrator.migrate(file.readText())?.let { file.writeText(it) }
+            // 旧脚本不再使用；删除后即使环境里还有 node 也不会重复写存档。
+            File(File(configDir, "hooks"), "archive-conversation.js").delete()
         }
     }
 

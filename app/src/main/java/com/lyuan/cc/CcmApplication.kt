@@ -2,7 +2,11 @@ package com.lyuan.cc
 
 import android.app.Application
 import android.os.Build
+import com.lyuan.cc.archive.StopArchiveProcessor
 import com.termux.terminal.TerminalColors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -12,11 +16,15 @@ import java.util.Locale
 
 class CcmApplication : Application() {
 
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         installCrashHandler()
         // Claude Code 的标题 logo 用 256 色索引 174（#D78787）绘制，换成亮橙色。
         TerminalColors.COLOR_SCHEME.mDefaultColors[174] = 0xFFDA7758.toInt()
+        // Stop hook 只写标记文件，由应用在这里生成工作区里的会话存档。
+        StopArchiveProcessor.start(backgroundScope, File(filesDir, "rt/home"))
     }
 
     /**
