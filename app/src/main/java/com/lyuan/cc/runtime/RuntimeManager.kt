@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.lyuan.cc.archive.StopHookMigrator
+import com.lyuan.cc.data.TerminalHome
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -30,6 +31,7 @@ import java.security.MessageDigest
  *   files/rt/lib/  …           （glibc 子集，libc 前缀已改写为本应用路径）
  *   files/rt/etc/resolv.conf
  *   files/rt/manifest.json     （版本与文件 SHA-256）
+ *   files/home/                （Claude HOME 与工作台主目录，含 .claude/）
  *
  * loader（ld-linux）随 APK 放在 nativeLibraryDir，安装时解压，无需运行时准备。
  */
@@ -54,7 +56,7 @@ class RuntimeManager(private val context: Context) {
     val libDir = File(root, "lib")
     val binDir = File(root, "bin")
     val etcDir = File(root, "etc")
-    val homeDir = File(root, "home")
+    val homeDir = TerminalHome.dir(context)
     val tmpDir = File(root, "tmp")
     val workDir = File(root, "work")
     val manifestFile = File(root, "manifest.json")

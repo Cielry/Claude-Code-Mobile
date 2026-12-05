@@ -3,6 +3,8 @@ package com.lyuan.cc
 import android.app.Application
 import android.os.Build
 import com.lyuan.cc.archive.StopArchiveProcessor
+import com.lyuan.cc.data.HomeMigration
+import com.lyuan.cc.data.TerminalHome
 import com.termux.terminal.TerminalColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,10 +23,12 @@ class CcmApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashHandler()
+        // 把旧版 files/rt/home 里的 Claude 配置并入统一的 files/home。
+        HomeMigration.migrate(this)
         // Claude Code 的标题 logo 用 256 色索引 174（#D78787）绘制，换成亮橙色。
         TerminalColors.COLOR_SCHEME.mDefaultColors[174] = 0xFFDA7758.toInt()
         // Stop hook 只写标记文件，由应用在这里生成工作区里的会话存档。
-        StopArchiveProcessor.start(backgroundScope, File(filesDir, "rt/home"))
+        StopArchiveProcessor.start(backgroundScope, TerminalHome.dir(this))
     }
 
     /**

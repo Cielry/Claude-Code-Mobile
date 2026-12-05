@@ -131,30 +131,31 @@ private class TerminalClient(
 @Composable
 fun TerminalScreen(
     runtime: RuntimeManager,
-    spec: SessionSpec?,
+    target: TerminalTarget?,
     onOpenDrawer: () -> Unit,
     onSessionClosed: () -> Unit,
 ) {
     val context = LocalContext.current
 
-    if (spec == null) {
+    if (target == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.padding(24.dp),
             ) {
-                Text("还没有打开的对话", style = MaterialTheme.typography.titleMedium)
+                Text("还没有打开的会话", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "点下方 ≡ 打开对话列表。",
+                    "点下方 ≡ 打开会话列表。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TextButton(onClick = onOpenDrawer) { Text("打开对话列表") }
+                TextButton(onClick = onOpenDrawer) { Text("打开会话列表") }
             }
         }
         return
     }
+    val activeTarget = target
 
     val view = remember {
         TerminalView(context, null).apply {
@@ -172,13 +173,13 @@ fun TerminalScreen(
     var finished by remember { mutableStateOf(false) }
 
     // 进程已结束（Termux 显示 "[Process completed - press Enter]"）时，
-    // 按 Enter 关闭这次对话，与 Termux 行为一致；对话记录仍保留在列表里。
-    LaunchedEffect(finished, spec.conversationId) {
+    // 按 Enter 关闭这次会话，与 Termux 行为一致；会话记录仍保留在列表里。
+    LaunchedEffect(finished, activeTarget.sessionId) {
         view.setOnKeyListener { _, keyCode, event ->
             if (finished && event.action == KeyEvent.ACTION_DOWN &&
                 (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
             ) {
-                TerminalSessions.close(spec.conversationId)
+                TerminalSessions.close(activeTarget.sessionId)
                 onSessionClosed()
                 true
             } else {
@@ -194,106 +195,38 @@ fun TerminalScreen(
         }
     }
 
-    LaunchedEffect(spec.conversationId, TerminalSessions.specKey(spec)) {
+    LaunchedEffect(activeTarget.sessionId, TerminalSessions.specKey(activeTarget)) {
         TerminalSessions.detachView(view)
         finished = false
         statusText = ""
-        val key = TerminalSessions.specKey(spec)
-        val existing = TerminalSessions.get(spec.conversationId)
+        val key = TerminalSessions.specKey(activeTarget)
+        val existing = TerminalSessions.get(activeTarget.sessionId)
         if (existing != null && existing.specKey != key) {
-            // 工作区 / 服务商 / 模型变了：这个对话需要重新启动。
-            TerminalSessions.close(spec.conversationId)
+            // 工作区 / 服务商 / 启动方式变了：这个会话需要重新启动。
+            TerminalSessions.close(activeTarget.sessionId)
         }
-        var target = TerminalSessions.get(spec.conversationId)
-        if (target == null) {
-            val state = runtime.quickStatus()
-            if (!state.ready) {
-                statusText = "正在准备运行环境…"
-                runtime.ensureInitialized { message -> statusText = message }
-                if (!runtime.quickStatus().ready) {
-                    statusText = "运行环境尚未就绪，请稍后重试或重启应用。"
-                    return@LaunchedEffect
-                }
-            }
-            val defaultDir = WorkspaceUtils.defaultDir(context)
-            val workDir = spec.workspace.takeIf { WorkspaceUtils.isUsable(it) }
-                ?: defaultDir.absolutePath
-            if (workDir != spec.workspace) {
-                Toast.makeText(context, "工作区不可访问，已改用默认工作区", Toast.LENGTH_LONG).show()
-            }
-            File(workDir).mkdirs()
-            // 新工作区默认信任，跳过 Claude 的首次确认提示。
-            runtime.ensureWorkspaceTrusted(workDir)
-            ensurePrivateDir(runtime.tmpDir)
-            // 保证新会话能读到随包的 settings.json / CLAUDE.md（配置版本变化时才重写）。
-            runtime.ensureClaudeConfig()
-            statusText = "正在启动 Claude Code…"
-            val protocol = ProviderProtocol.fromWire(spec.protocol)
-            val proxy = if (protocol.usesProxy) {
-                runCatching {
-                    OpenAiProxyServer.start(
-                        ProxyConfig(
-                            providerBaseUrl = spec.baseUrl,
-                            providerApiKey = spec.token,
-                            modelId = spec.modelId,
-                            smallModelId = spec.smallModelId,
-                            models = spec.providerModels,
-                            responsesApi = protocol == ProviderProtocol.RESPONSES,
-                            logger = ProxyLogger { message -> Log.i("CcmProxy", message) },
-                        )
-                    )
-                }.getOrElse { error ->
-                    statusText = "${protocol.label}转换代理启动失败：" +
-                        (error.message ?: error.javaClass.simpleName)
-                    return@LaunchedEffect
-                }
-            } else {
-                null
-            }
-            val created = TerminalSessions.Handle(spec.conversationId, key)
-            created.closeAction = { proxy?.close() }
-            val client = TerminalClient(context, created)
-            created.viewClient = client
-            // TerminalSession 构造时会创建 Handler，必须在主线程（有 Looper）执行。
-            val session = try {
-                TerminalSession(
-                    runtime.loader.absolutePath,
-                    workDir,
-                    arrayOf(
-                        runtime.loader.absolutePath,
-                        "--library-path", runtime.libDir.absolutePath,
-                        "--argv0", "claude",
-                        runtime.binary.absolutePath,
-                        "--permission-mode", "manual",
-                    ),
-                    buildEnv(
-                        runtime,
-                        spec,
-                        File(context.filesDir, "env"),
-                        CcmOutput.outputDir(context),
-                        envBaseUrl = proxy?.baseUrl ?: spec.baseUrl,
-                        envToken = proxy?.authToken ?: spec.token,
-                        openAiMode = proxy != null,
-                    ),
-                    2000,
-                    client,
+        var current = TerminalSessions.get(activeTarget.sessionId)
+        if (current == null) {
+            current = when (activeTarget) {
+                is TerminalTarget.Agent -> createAgentSession(
+                    runtime = runtime,
+                    spec = activeTarget.spec,
+                    key = key,
+                    context = context,
+                    onStatus = { statusText = it },
                 )
-            } catch (t: Throwable) {
-                proxy?.close()
-                statusText = "启动失败：" + (t.message ?: t.javaClass.simpleName)
-                return@LaunchedEffect
+                is TerminalTarget.Workbench -> createWorkbenchSession(
+                    runtime = runtime,
+                    target = activeTarget,
+                    key = key,
+                    context = context,
+                    onStatus = { statusText = it },
+                )
             }
-            if (!currentCoroutineContext().isActive) {
-                session.finishIfRunning()
-                proxy?.close()
-                return@LaunchedEffect
-            }
-            created.session = session
-            TerminalSessions.put(created)
-            target = created
+            if (current == null) return@LaunchedEffect
         }
 
-        val active = target
+        val active = current
         handle = active
         val session = active.session ?: return@LaunchedEffect
         active.view = view
@@ -305,7 +238,7 @@ fun TerminalScreen(
             showKeyboard(view, context)
         }
         active.onFinished = {
-            // 进程结束后由 Claude 显示“[Process completed - press Enter]”，
+            // 进程结束后由终端显示“[Process completed - press Enter]”，
             // 按回车即可退出；不再额外显示「会话已结束」提示。
             view.post { finished = true }
         }
@@ -340,7 +273,7 @@ fun TerminalScreen(
             onAltToggle = { altDown = !altDown },
             onSend = { bytes ->
                 if (finished && bytes.size == 1 && bytes[0] == 0x0a.toByte()) {
-                    TerminalSessions.close(spec.conversationId)
+                    TerminalSessions.close(activeTarget.sessionId)
                     onSessionClosed()
                 } else {
                     handle?.session?.write(bytes, 0, bytes.size)
@@ -349,6 +282,154 @@ fun TerminalScreen(
             onConversations = onOpenDrawer,
         )
     }
+}
+
+/** Claude 对话启动：保持 1.0.4 beta-7 的行为不变。 */
+private suspend fun createAgentSession(
+    runtime: RuntimeManager,
+    spec: SessionSpec,
+    key: String,
+    context: Context,
+    onStatus: (String) -> Unit,
+): TerminalSessions.Handle? {
+    val state = runtime.quickStatus()
+    if (!state.ready) {
+        onStatus("正在准备运行环境…")
+        runtime.ensureInitialized { message -> onStatus(message) }
+        if (!runtime.quickStatus().ready) {
+            onStatus("运行环境尚未就绪，请稍后重试或重启应用。")
+            return null
+        }
+    }
+    val defaultDir = WorkspaceUtils.defaultDir(context)
+    val workDir = spec.workspace.takeIf { WorkspaceUtils.isUsable(it) }
+        ?: defaultDir.absolutePath
+    if (workDir != spec.workspace) {
+        Toast.makeText(context, "工作区不可访问，已改用默认工作区", Toast.LENGTH_LONG).show()
+    }
+    File(workDir).mkdirs()
+    // 新工作区默认信任，跳过 Claude 的首次确认提示。
+    runtime.ensureWorkspaceTrusted(workDir)
+    ensurePrivateDir(runtime.tmpDir)
+    // 保证新会话能读到随包的 settings.json / CLAUDE.md（配置版本变化时才重写）。
+    runtime.ensureClaudeConfig()
+    onStatus("正在启动 Claude Code…")
+    val protocol = ProviderProtocol.fromWire(spec.protocol)
+    val proxy = if (protocol.usesProxy) {
+        runCatching {
+            OpenAiProxyServer.start(
+                ProxyConfig(
+                    providerBaseUrl = spec.baseUrl,
+                    providerApiKey = spec.token,
+                    modelId = spec.modelId,
+                    smallModelId = spec.smallModelId,
+                    models = spec.providerModels,
+                    responsesApi = protocol == ProviderProtocol.RESPONSES,
+                    logger = ProxyLogger { message -> Log.i("CcmProxy", message) },
+                )
+            )
+        }.getOrElse { error ->
+            onStatus(
+                "${protocol.label}转换代理启动失败：" +
+                    (error.message ?: error.javaClass.simpleName)
+            )
+            return null
+        }
+    } else {
+        null
+    }
+    val created = TerminalSessions.Handle(spec.conversationId, key)
+    created.closeAction = { proxy?.close() }
+    val client = TerminalClient(context, created)
+    created.viewClient = client
+    // TerminalSession 构造时会创建 Handler，必须在主线程（有 Looper）执行。
+    val session = try {
+        TerminalSession(
+            runtime.loader.absolutePath,
+            workDir,
+            arrayOf(
+                runtime.loader.absolutePath,
+                "--library-path", runtime.libDir.absolutePath,
+                "--argv0", "claude",
+                runtime.binary.absolutePath,
+                "--permission-mode", "manual",
+            ),
+            buildEnv(
+                runtime,
+                spec,
+                File(context.filesDir, "env"),
+                CcmOutput.outputDir(context),
+                envBaseUrl = proxy?.baseUrl ?: spec.baseUrl,
+                envToken = proxy?.authToken ?: spec.token,
+                openAiMode = proxy != null,
+            ),
+            2000,
+            client,
+        )
+    } catch (t: Throwable) {
+        proxy?.close()
+        onStatus("启动失败：" + (t.message ?: t.javaClass.simpleName))
+        return null
+    }
+    if (!currentCoroutineContext().isActive) {
+        session.finishIfRunning()
+        proxy?.close()
+        return null
+    }
+    created.session = session
+    TerminalSessions.put(created)
+    return created
+}
+
+/** 工作台终端启动：普通应用身份。 */
+private suspend fun createWorkbenchSession(
+    runtime: RuntimeManager,
+    target: TerminalTarget.Workbench,
+    key: String,
+    context: Context,
+    onStatus: (String) -> Unit,
+): TerminalSessions.Handle? {
+    val workDir = target.workspace
+    File(workDir).mkdirs()
+    onStatus("正在启动终端…")
+
+    val envDir = File(context.filesDir, "env")
+    val paths = WorkbenchEnvPaths(
+        envDir = envDir.absolutePath,
+        loader = runtime.loader.absolutePath,
+        libDir = runtime.libDir.absolutePath,
+        native = runtime.binary.absolutePath,
+        outputDir = CcmOutput.outputDir(context).absolutePath,
+    )
+
+    val created = TerminalSessions.Handle(target.id, key)
+    val client = TerminalClient(context, created)
+    created.viewClient = client
+
+    val session = try {
+        val bashPath = File(envDir, "bin/bash").absolutePath
+        val usingBash = File(bashPath).isFile
+        val shellPath = WorkbenchLaunch.chooseShell(bashPath, usingBash)
+        val bashRc = File(context.filesDir, "shell/bashrc")
+        if (usingBash) WorkbenchLaunch.writeBashRc(bashRc)
+        val argv = WorkbenchLaunch.argv(
+            shellPath,
+            usingBash,
+            bashRc.absolutePath,
+        )
+        val env = WorkbenchLaunch.envFor(workDir, shellPath, paths)
+        TerminalSession(shellPath, workDir, argv, env, 2000, client)
+    } catch (t: Throwable) {
+        onStatus("终端启动失败：" + (t.message ?: t.javaClass.simpleName))
+        return null
+    }
+    if (!currentCoroutineContext().isActive) {
+        session.finishIfRunning()
+        return null
+    }
+    created.session = session
+    TerminalSessions.put(created)
+    return created
 }
 
 private fun showKeyboard(view: View, context: Context) {

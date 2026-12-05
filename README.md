@@ -5,7 +5,7 @@
 Root 或 Shizuku。
 
 - Application ID：`com.lyuan.cc`
-- 版本：`1.0.4 beta-7`（versionCode 50）
+- 版本：`1.0.5 beta-4`（versionCode 54）
 - 架构：`arm64-v8a`
 - Android：`minSdk 28` / `targetSdk 36` / `compileSdk 34`
 

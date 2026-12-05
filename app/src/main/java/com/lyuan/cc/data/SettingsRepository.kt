@@ -31,6 +31,7 @@ class SettingsRepository(private val context: Context) {
         val workspacesJson = stringPreferencesKey("workspaces_json")
         val selectedWorkspaceId = stringPreferencesKey("selected_workspace_id")
         val currentConversationId = stringPreferencesKey("current_conversation_id")
+        val currentWorkbenchId = stringPreferencesKey("current_workbench_id")
     }
 
     val onboardingCompleted: Flow<Boolean> =
@@ -64,6 +65,9 @@ class SettingsRepository(private val context: Context) {
 
     val currentConversationId: Flow<String> =
         context.dataStore.data.map { it[Keys.currentConversationId] ?: "" }
+
+    val currentWorkbenchId: Flow<String> =
+        context.dataStore.data.map { it[Keys.currentWorkbenchId] ?: "" }
 
     val workspaces: Flow<List<Workspace>> =
         context.dataStore.data.map { parseWorkspaces(it[Keys.workspacesJson].orEmpty()) }
@@ -167,6 +171,23 @@ class SettingsRepository(private val context: Context) {
     suspend fun setCurrentConversation(id: String) {
         context.dataStore.edit { prefs ->
             prefs[Keys.currentConversationId] = id
+            // 对话与工作台共用主区域，同一时间只保留一个活动会话。
+            if (id.isNotBlank()) prefs[Keys.currentWorkbenchId] = ""
+        }
+    }
+
+    suspend fun setCurrentWorkbench(id: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.currentWorkbenchId] = id
+            if (id.isNotBlank()) prefs[Keys.currentConversationId] = ""
+        }
+    }
+
+    /** 关闭/删除当前会话时同时清空两类活动 id。 */
+    suspend fun clearActiveTarget() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.currentConversationId] = ""
+            prefs[Keys.currentWorkbenchId] = ""
         }
     }
 

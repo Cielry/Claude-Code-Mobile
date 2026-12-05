@@ -68,6 +68,32 @@ data class ConversationEntity(
     val updatedAt: Long,
 )
 
+@Entity(tableName = "workbench_sessions", indices = [Index("updatedAt")])
+data class WorkbenchSessionEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Dao
+interface WorkbenchSessionDao {
+    @Query("SELECT * FROM workbench_sessions ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<WorkbenchSessionEntity>>
+
+    @Query("SELECT * FROM workbench_sessions WHERE id = :id")
+    suspend fun find(id: String): WorkbenchSessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(session: WorkbenchSessionEntity)
+
+    @Query("UPDATE workbench_sessions SET updatedAt = :now WHERE id = :id")
+    suspend fun touch(id: String, now: Long)
+
+    @Query("DELETE FROM workbench_sessions WHERE id = :id")
+    suspend fun delete(id: String)
+}
+
 @Dao
 interface ProjectDao {
     @Query("SELECT * FROM projects ORDER BY updatedAt DESC")
@@ -126,14 +152,20 @@ interface ConversationDao {
 }
 
 @Database(
-    entities = [ProjectEntity::class, ProviderEntity::class, ConversationEntity::class],
-    version = 3,
+    entities = [
+        ProjectEntity::class,
+        ProviderEntity::class,
+        ConversationEntity::class,
+        WorkbenchSessionEntity::class,
+    ],
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun projectDao(): ProjectDao
     abstract fun providerDao(): ProviderDao
     abstract fun conversationDao(): ConversationDao
+    abstract fun workbenchSessionDao(): WorkbenchSessionDao
 
     companion object {
         @Volatile
@@ -148,13 +180,98 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v4 增加工作台终端会话表，原有对话与配置不动。 */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `workbench_sessions` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `workspacePath` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_workbench_sessions_updatedAt` " +
+                        "ON `workbench_sessions` (`updatedAt`)"
+                )
+            }
+        }
+
+        /** v5 去掉工作台探测阶段遗留的 shellMode 列。 */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `workbench_sessions_new` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `workspacePath` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO `workbench_sessions_new` " +
+                        "(`id`,`title`,`workspacePath`,`createdAt`,`updatedAt`) " +
+                        "SELECT `id`,`title`,`workspacePath`,`createdAt`,`updatedAt` " +
+                        "FROM `workbench_sessions`"
+                )
+                db.execSQL("DROP TABLE `workbench_sessions`")
+                db.execSQL(
+                    "ALTER TABLE `workbench_sessions_new` RENAME TO `workbench_sessions`"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_workbench_sessions_updatedAt` " +
+                        "ON `workbench_sessions` (`updatedAt`)"
+                )
+            }
+        }
+
+        /** v6 工作台终端不再使用工作区，去掉 workspacePath 列。 */
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `workbench_sessions_new` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO `workbench_sessions_new` " +
+                        "(`id`,`title`,`createdAt`,`updatedAt`) " +
+                        "SELECT `id`,`title`,`createdAt`,`updatedAt` " +
+                        "FROM `workbench_sessions`"
+                )
+                db.execSQL("DROP TABLE `workbench_sessions`")
+                db.execSQL(
+                    "ALTER TABLE `workbench_sessions_new` RENAME TO `workbench_sessions`"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_workbench_sessions_updatedAt` " +
+                        "ON `workbench_sessions` (`updatedAt`)"
+                )
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "ccm.db",
-                ).addMigrations(MIGRATION_2_3)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     // 仅 v1 及更早版本没有迁移路径；v2 用户走上面的显式迁移。
                     .fallbackToDestructiveMigrationFrom(1)
                     .build()

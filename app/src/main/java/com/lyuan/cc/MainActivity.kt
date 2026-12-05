@@ -52,6 +52,8 @@ import com.lyuan.cc.data.ProviderEntity
 import com.lyuan.cc.data.ProviderProtocol
 import com.lyuan.cc.data.ProviderRepository
 import com.lyuan.cc.data.SettingsRepository
+import com.lyuan.cc.data.TerminalHome
+import com.lyuan.cc.data.WorkbenchSessionEntity
 import com.lyuan.cc.data.Workspace
 import com.lyuan.cc.data.WorkspaceUtils
 import com.lyuan.cc.env.EnvManager
@@ -68,6 +70,8 @@ import com.lyuan.cc.ui.SessionSpec
 import com.lyuan.cc.ui.SettingsScreen
 import com.lyuan.cc.ui.TerminalScreen
 import com.lyuan.cc.ui.TerminalSessions
+import com.lyuan.cc.ui.TerminalTarget
+import com.lyuan.cc.ui.WorkbenchNaming
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -163,10 +167,13 @@ private fun MainScreen(
 
     var conversations by remember { mutableStateOf<List<ConversationEntity>>(emptyList()) }
     var providers by remember { mutableStateOf<List<ProviderEntity>>(emptyList()) }
+    var workbench by remember { mutableStateOf<List<WorkbenchSessionEntity>>(emptyList()) }
     var currentId by remember { mutableStateOf("") }
-    var spec by remember { mutableStateOf<SessionSpec?>(null) }
+    var currentWorkbenchId by remember { mutableStateOf("") }
+    var activeTarget by remember { mutableStateOf<TerminalTarget?>(null) }
     var showNewDialog by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<ConversationEntity?>(null) }
+    var deleteWorkbenchTarget by remember { mutableStateOf<WorkbenchSessionEntity?>(null) }
     var defaultProviderId by remember { mutableStateOf("") }
     var defaultModelId by remember { mutableStateOf("") }
     var workspaces by remember { mutableStateOf<List<Workspace>>(emptyList()) }
@@ -179,10 +186,16 @@ private fun MainScreen(
         db.conversationDao().observeActive().collect { conversations = it }
     }
     LaunchedEffect(Unit) {
+        db.workbenchSessionDao().observeAll().collect { workbench = it }
+    }
+    LaunchedEffect(Unit) {
         providerRepo.observeProviders().collect { providers = it }
     }
     LaunchedEffect(Unit) {
         settings.currentConversationId.collect { currentId = it }
+    }
+    LaunchedEffect(Unit) {
+        settings.currentWorkbenchId.collect { currentWorkbenchId = it }
     }
     LaunchedEffect(Unit) {
         settings.defaultProviderId.collect { defaultProviderId = it.orEmpty() }
@@ -197,7 +210,7 @@ private fun MainScreen(
         settings.selectedWorkspaceId.collect { selectedWorkspaceId = it }
     }
     LaunchedEffect(
-        currentId, conversations, providers,
+        currentId, currentWorkbenchId, conversations, providers, workbench,
         defaultProviderId, defaultModelId, workspaces, selectedWorkspaceId,
     ) {
         val conversation = conversations.firstOrNull { it.id == currentId }
@@ -206,7 +219,7 @@ private fun MainScreen(
             providers.firstOrNull { it.id == pid }
         } ?: providers.firstOrNull { it.id == defaultProviderId }
             ?: providers.firstOrNull()
-        spec = if (conversation != null && provider != null) {
+        activeTarget = if (conversation != null && provider != null) {
             val defaultWorkspace = WorkspaceUtils.defaultDir(context).absolutePath
             val fallbackWorkspace = workspaces
                 .firstOrNull { it.id == selectedWorkspaceId }
@@ -218,25 +231,37 @@ private fun MainScreen(
                 ?.takeIf { it in models }
                 ?: defaultModelId.takeIf { it in models }
                 ?: models.firstOrNull().orEmpty()
-            SessionSpec(
-                conversationId = conversation.id,
-                workspace = conversation.workspacePath ?: fallbackWorkspace,
-                baseUrl = provider.baseUrl,
-                token = providerRepo.tokenOf(provider),
-                modelId = modelId,
-                smallModelId = provider.smallModelId.orEmpty(),
-                effort = conversation.effort,
-                protocol = ProviderProtocol.fromWire(provider.protocol).wire,
-                providerModels = models,
+            TerminalTarget.Agent(
+                SessionSpec(
+                    conversationId = conversation.id,
+                    workspace = conversation.workspacePath ?: fallbackWorkspace,
+                    baseUrl = provider.baseUrl,
+                    token = providerRepo.tokenOf(provider),
+                    modelId = modelId,
+                    smallModelId = provider.smallModelId.orEmpty(),
+                    effort = conversation.effort,
+                    protocol = ProviderProtocol.fromWire(provider.protocol).wire,
+                    providerModels = models,
+                )
             )
         } else {
-            null
+            workbench.firstOrNull { it.id == currentWorkbenchId }?.let { session ->
+                TerminalTarget.Workbench(
+                    id = session.id,
+                    title = session.title,
+                    workspace = TerminalHome.path(context),
+                )
+            }
         }
     }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     LaunchedEffect(Unit) {
-        if (settings.currentConversationId.first().isBlank()) drawerState.open()
+        if (settings.currentConversationId.first().isBlank() &&
+            settings.currentWorkbenchId.first().isBlank()
+        ) {
+            drawerState.open()
+        }
     }
 
     ModalNavigationDrawer(
@@ -244,9 +269,36 @@ private fun MainScreen(
         gesturesEnabled = false,
         drawerContent = {
             ConversationDrawerContent(
+                workbench = workbench,
                 conversations = conversations,
-                currentId = currentId,
-                onSelect = { conversation ->
+                currentConversationId = currentId,
+                currentWorkbenchId = currentWorkbenchId,
+                onNewWorkbench = {
+                    val now = System.currentTimeMillis()
+                    val session = WorkbenchSessionEntity(
+                        id = UUID.randomUUID().toString(),
+                        title = WorkbenchNaming.nextTitle(workbench.map { it.title }),
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                    scope.launch {
+                        db.workbenchSessionDao().upsert(session)
+                        settings.setCurrentWorkbench(session.id)
+                        drawerState.close()
+                        selected = 0
+                    }
+                },
+                onSelectWorkbench = { session ->
+                    scope.launch {
+                        db.workbenchSessionDao().touch(session.id, System.currentTimeMillis())
+                        settings.setCurrentWorkbench(session.id)
+                        drawerState.close()
+                        selected = 0
+                    }
+                },
+                onDeleteWorkbench = { deleteWorkbenchTarget = it },
+                onNewConversation = { showNewDialog = true },
+                onSelectConversation = { conversation ->
                     scope.launch {
                         db.conversationDao().upsert(
                             conversation.copy(updatedAt = System.currentTimeMillis())
@@ -256,8 +308,7 @@ private fun MainScreen(
                         selected = 0
                     }
                 },
-                onDelete = { deleteTarget = it },
-                onNew = { showNewDialog = true },
+                onDeleteConversation = { deleteTarget = it },
                 onClose = { scope.launch { drawerState.close() } },
             )
         },
@@ -283,12 +334,12 @@ private fun MainScreen(
                     when (tabIndex) {
                         0 -> TerminalScreen(
                             runtime = runtime,
-                                                        spec = spec,
+                            target = activeTarget,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onSessionClosed = {
                                 scope.launch {
-                                    // 只关闭终端会话，对话记录保留在列表里，可再次打开。
-                                    settings.setCurrentConversation("")
+                                    // 只关闭终端会话，记录保留在列表里，可再次打开。
+                                    settings.clearActiveTarget()
                                     drawerState.open()
                                 }
                             },
@@ -345,7 +396,7 @@ private fun MainScreen(
                         TerminalSessions.close(target.id)
                         db.conversationDao().delete(target.id)
                         if (target.id == currentId) {
-                            settings.setCurrentConversation("")
+                            settings.clearActiveTarget()
                             drawerState.open()
                         }
                     }
@@ -353,6 +404,32 @@ private fun MainScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    deleteWorkbenchTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteWorkbenchTarget = null },
+            title = { Text("删除终端") },
+            text = {
+                Text("删除「${target.title.ifBlank { "终端" }}」？终端会话会结束，工作区文件不受影响。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteWorkbenchTarget = null
+                    scope.launch {
+                        TerminalSessions.close(target.id)
+                        db.workbenchSessionDao().delete(target.id)
+                        if (target.id == currentWorkbenchId) {
+                            settings.clearActiveTarget()
+                            drawerState.open()
+                        }
+                    }
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteWorkbenchTarget = null }) { Text("取消") }
             },
         )
     }
